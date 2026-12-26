@@ -1,2 +1,25 @@
 # I-Am-A-Pirate
-An app that points to your desire
+
+Shop Compass is a minimal installable PWA that points toward the nearest mapped alcohol retail shop and shows its straight-line distance.
+
+## Run locally
+
+The app is static and has no application backend. From this directory, start a local static server for layout and browser testing:
+
+```sh
+python3 -m http.server 8000
+```
+
+Open `http://localhost:8000` on the same computer. Mobile location and compass APIs require a secure context, so a phone needs to open the app from an HTTPS origin for real sensor testing. No hosting or deployment is configured by this project yet.
+
+## Test
+
+The user-facing flow tests use Node's built-in test runner and have no external dependencies:
+
+```sh
+npm test
+```
+
+## Data source
+
+Nearby shops are read directly from a free public OpenStreetMap Overpass endpoint. Shop coverage and service availability are best effort. The page credits OpenStreetMap contributors.

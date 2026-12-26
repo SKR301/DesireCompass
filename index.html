@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#10211e" />
+    <meta name="description" content="A simple compass to the nearest alcohol shop." />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="./icon-192.png" />
+    <link rel="stylesheet" href="./styles.css" />
+    <title>Shop Compass</title>
+  </head>
+  <body>
+    <main class="app-shell">
+      <h1>Shop Compass</h1>
+      <p id="status" class="status" role="status" aria-live="polite">Tap Start to allow location and compass access.</p>
+
+      <div id="compass" class="compass" role="img" aria-label="Compass waiting to start">
+        <span class="cardinal cardinal-north">N</span>
+        <span class="cardinal cardinal-east">E</span>
+        <span class="cardinal cardinal-south">S</span>
+        <span class="cardinal cardinal-west">W</span>
+        <div id="needle" class="needle" aria-hidden="true">
+          <span class="needle-tip"></span>
+          <span class="needle-tail"></span>
+        </div>
+        <span class="compass-center" aria-hidden="true"></span>
+      </div>
+
+      <p id="distance" class="distance" aria-live="polite">—</p>
+      <button id="action" class="action" type="button">Start</button>
+
+      <footer class="attribution">
+        Shop data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap contributors</a>
+      </footer>
+    </main>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>
