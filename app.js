@@ -39,6 +39,17 @@ function normalizeDegrees(degrees) {
   return ((degrees % 360) + 360) % 360;
 }
 
+function shortestAngleDelta(from, to) {
+  return ((to - from + 540) % 360) - 180;
+}
+
+function formatRotation(degrees) {
+  const rounded = Math.round(degrees * 10) / 10;
+  return `rotate(${rounded === 0 ? 0 : rounded}deg)`;
+}
+
+const HEADING_SMOOTHING = 0.25;
+
 function formatDistance(metres) {
   if (metres < 1_000) return `${Math.round(metres)} m`;
   return `${(metres / 1_000).toFixed(1)} km`;
@@ -164,6 +175,7 @@ export function mountCompassApp({
   let cachedElements = null;
   let selectedShop = null;
   let heading = null;
+  let displayedAngle = null;
   let watchId = null;
   let refreshTimer = null;
   let sensorTimer = null;
@@ -178,31 +190,46 @@ export function mountCompassApp({
     return document.visibilityState === "hidden";
   }
 
-  function render() {
-    if (state === "starting") {
-      status.textContent = "Requesting access…";
-      distance.textContent = "—";
-    } else if (state === "searching") {
-      status.textContent = "Searching nearby shops…";
-      distance.textContent = "—";
-    } else if (state === "result") {
-      status.textContent = "Nearest shop";
-      distance.textContent = formatDistance(selectedShop.distance);
-    } else if (state === "empty") {
-      status.textContent = "No shop within 10km radius";
-      distance.textContent = "—";
-    } else {
-      status.textContent = errorMessage;
-      distance.textContent = "—";
-    }
-
+  function updateNeedle() {
     if (selectedShop && heading !== null) {
-      const relativeDirection = normalizeDegrees(selectedShop.bearing - heading);
-      needle.style.transform = `rotate(${relativeDirection}deg)`;
+      const targetAngle = normalizeDegrees(selectedShop.bearing - heading);
+      if (displayedAngle === null) {
+        displayedAngle = targetAngle;
+      } else {
+        displayedAngle += shortestAngleDelta(displayedAngle, targetAngle) * HEADING_SMOOTHING;
+      }
+      needle.style.transform = formatRotation(displayedAngle);
       compass.setAttribute("aria-label", "Compass pointing toward the nearest shop");
     } else {
+      displayedAngle = null;
       needle.style.transform = "rotate(0deg)";
       compass.setAttribute("aria-label", "Compass waiting for a shop direction");
+    }
+  }
+
+  function render({ updateCompass = false } = {}) {
+    if (state === "result") {
+      distance.textContent = formatDistance(selectedShop.distance);
+      distance.hidden = false;
+      status.textContent = "";
+      status.hidden = true;
+    } else {
+      distance.textContent = "";
+      distance.hidden = true;
+      status.hidden = false;
+      if (state === "starting") {
+        status.textContent = "Requesting access…";
+      } else if (state === "searching") {
+        status.textContent = "Searching nearby shops…";
+      } else if (state === "empty") {
+        status.textContent = "No shop within 10km radius";
+      } else {
+        status.textContent = errorMessage;
+      }
+    }
+
+    if (updateCompass || !selectedShop || heading === null || displayedAngle === null) {
+      updateNeedle();
     }
   }
 
@@ -261,7 +288,7 @@ export function mountCompassApp({
         scheduleRefresh();
       }
     }
-    render();
+    render({ updateCompass: true });
   }
 
   function stopSensorsAndLocation() {
@@ -316,7 +343,7 @@ export function mountCompassApp({
       state = selectedShop ? "result" : "empty";
       errorKind = null;
       errorMessage = "";
-      render();
+      render({ updateCompass: true });
     } catch {
       if (stopped) return;
       const isOffline = device.onLine === false;
@@ -339,7 +366,7 @@ export function mountCompassApp({
     if (cachedElements !== null && (state === "result" || state === "empty")) {
       selectedShop = selectNearestShop(latestLocation, cachedElements);
       state = selectedShop ? "result" : "empty";
-      render();
+      render({ updateCompass: true });
     }
 
     if (!hasSearched && !searching && !isHidden()) {
@@ -402,6 +429,7 @@ export function mountCompassApp({
     cachedElements = null;
     selectedShop = null;
     heading = null;
+    displayedAngle = null;
     errorKind = null;
     errorMessage = "";
     hasSearched = false;

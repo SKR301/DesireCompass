@@ -170,7 +170,9 @@ test("the app auto-starts on mount and shows the nearest shop direction and dist
   harness.orient({ webkitCompassHeading: 0 });
   await harness.locate();
 
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.status.textContent, "");
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "556 m");
   assert.equal(harness.elements.needle.style.transform, "rotate(0deg)");
   assert.equal(harness.elements.compass.attributes["aria-label"], "Compass pointing toward the nearest shop");
@@ -188,7 +190,8 @@ test("an empty search keeps checking every minute and displays a later result", 
   assert.ok(harness.hasTimer(60_000));
 
   await harness.fireTimer(60_000);
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "445 m");
   assert.equal(harness.requests.length, 2);
 });
@@ -215,7 +218,8 @@ test("moving 500 metres updates distance and nearest shop live without triggerin
   assert.equal(harness.requests.length, 1);
 
   await harness.fireTimer(60_000);
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "0 m");
   assert.equal(harness.requests.length, 2);
 });
@@ -233,7 +237,8 @@ test("when no shop is in the first radius, the closest shop from a wider radius 
   harness.orient();
   await harness.locate();
 
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "1.6 km");
 });
 
@@ -284,18 +289,42 @@ test("missing compass sensor data shows a warning and recovers when a heading ar
   });
   await settle();
   await harness.locate();
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
 
   await harness.fireTimer(5_000);
+  assert.equal(harness.elements.status.hidden, false);
   assert.match(harness.elements.status.textContent, /Compass sensor data is unavailable/);
-  assert.equal(harness.elements.distance.textContent, "—");
+  assert.equal(harness.elements.distance.hidden, true);
+  assert.equal(harness.elements.distance.textContent, "");
   assert.equal(harness.elements.needle.style.transform, "rotate(0deg)");
 
   harness.orient({ alpha: 90, absolute: true });
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "445 m");
   assert.equal(harness.elements.needle.style.transform, "rotate(180deg)");
   assert.ok(harness.hasTimer(60_000));
+});
+
+test("needle rotation snaps initially, smooths jitter, and wraps shortest-path across 359/0 degrees", async () => {
+  const harness = createHarness({
+    responses: [shopAt({ latitude: 0.004, longitude: 0 })],
+  });
+  await settle();
+  await harness.locate();
+
+  // First reading snaps directly (bearing 0 - heading 1 = 359)
+  harness.orient({ webkitCompassHeading: 1 });
+  assert.equal(harness.elements.needle.style.transform, "rotate(359deg)");
+
+  // Crossing 359 -> 1 (bearing 0 - heading 359 = 1) moves +2° * 0.25 = +0.5° to 359.5deg (not backward)
+  harness.orient({ webkitCompassHeading: 359 });
+  assert.equal(harness.elements.needle.style.transform, "rotate(359.5deg)");
+
+  // Another update continues smoothly toward 361° (equivalent to 1°)
+  harness.orient({ webkitCompassHeading: 359 });
+  assert.equal(harness.elements.needle.style.transform, "rotate(359.9deg)");
 });
 
 test("shop-data failures show an error and retry automatically after one minute", async () => {
@@ -315,7 +344,8 @@ test("shop-data failures show an error and retry automatically after one minute"
   assert.ok(harness.hasTimer(60_000));
 
   await harness.fireTimer(60_000);
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "445 m");
 });
 
@@ -327,7 +357,8 @@ test("falls back to the secondary shop-data endpoint when the primary fails", as
   harness.orient();
   await harness.locate();
 
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "445 m");
   assert.equal(harness.requests.length, 2);
   assert.notEqual(harness.requests[0].url, harness.requests[1].url);
@@ -344,7 +375,8 @@ test("a network error retries automatically when the connection returns mid-sess
   harness.device.onLine = true;
   harness.browser.dispatch("online");
   await settle();
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.requests.length, 1);
 });
 
@@ -362,7 +394,8 @@ test("starting while offline automatically starts once the connection returns", 
   harness.orient();
   await harness.locate();
 
-  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "445 m");
   assert.equal(harness.requests.length, 1);
 });

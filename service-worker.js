@@ -1,4 +1,4 @@
-const CACHE_NAME = "shop-compass-v3";
+const CACHE_NAME = "shop-compass-v5";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -6,6 +6,7 @@ const APP_SHELL = [
   "./main.js",
   "./app.js",
   "./manifest.webmanifest",
+  "./map-bg.jpg",
   "./icon-192.png",
   "./icon-512.png",
 ];
