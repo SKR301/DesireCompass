@@ -135,22 +135,6 @@ h1 {
   font-weight: 600;
 }
 
-.action {
-  min-width: 8rem;
-  min-height: 2.8rem;
-  border: 1px solid #d6e4c2;
-  border-radius: 999px;
-  padding: 0.6rem 1.5rem;
-  background: #d6e4c2;
-  color: #10211e;
-  font: inherit;
-  font-weight: 650;
-  cursor: pointer;
-}
-
-.action:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
-.action:disabled { cursor: wait; opacity: 0.65; }
-
 .attribution {
   position: absolute;
   right: 1rem;

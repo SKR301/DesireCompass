@@ -9,27 +9,19 @@ class ElementStub {
     this.disabled = false;
     this.style = {};
     this.attributes = {};
-    this.listeners = new Map();
-  }
-
-  addEventListener(type, listener) {
-    this.listeners.set(type, listener);
   }
 
   setAttribute(name, value) {
     this.attributes[name] = value;
   }
-
-  click() {
-    this.listeners.get("click")?.();
-  }
 }
 
-function createHarness({ responses = [], permission = "granted" } = {}) {
+function createHarness({ responses = [], permission = "granted", onLine = true, visibilityState = "visible" } = {}) {
   const elements = Object.fromEntries(
-    ["status", "distance", "compass", "needle", "action"].map((id) => [id, new ElementStub()]),
+    ["status", "distance", "compass", "needle"].map((id) => [id, new ElementStub()]),
   );
-  const listeners = new Map();
+  const browserListeners = new Map();
+  const documentListeners = new Map();
   const scheduled = new Map();
   const requests = [];
   let nextTimerId = 0;
@@ -37,25 +29,29 @@ function createHarness({ responses = [], permission = "granted" } = {}) {
   let positionError;
   let currentPermission = permission;
 
+  const addListener = (map, type, listener) => {
+    const registered = map.get(type) ?? new Set();
+    registered.add(listener);
+    map.set(type, registered);
+  };
+  const removeListener = (map, type, listener) => {
+    map.get(type)?.delete(listener);
+  };
+  const dispatch = (map, type, event = {}) => {
+    for (const listener of map.get(type) ?? []) listener(event);
+  };
+
   const browser = {
     isSecureContext: true,
     DeviceOrientationEvent: class DeviceOrientationEvent {},
-    addEventListener(type, listener) {
-      const registered = listeners.get(type) ?? new Set();
-      registered.add(listener);
-      listeners.set(type, registered);
-    },
-    removeEventListener(type, listener) {
-      listeners.get(type)?.delete(listener);
-    },
-    dispatch(type, event = {}) {
-      for (const listener of listeners.get(type) ?? []) listener(event);
-    },
+    addEventListener: (type, listener) => addListener(browserListeners, type, listener),
+    removeEventListener: (type, listener) => removeListener(browserListeners, type, listener),
+    dispatch: (type, event = {}) => dispatch(browserListeners, type, event),
   };
   browser.DeviceOrientationEvent.requestPermission = async () => currentPermission;
 
   const device = {
-    onLine: true,
+    onLine,
     geolocation: {
       watchPosition(success, error) {
         positionSuccess = success;
@@ -67,9 +63,12 @@ function createHarness({ responses = [], permission = "granted" } = {}) {
   };
 
   const document = {
+    visibilityState,
     getElementById(id) {
-      return elements[id];
+      return elements[id] ?? null;
     },
+    addEventListener: (type, listener) => addListener(documentListeners, type, listener),
+    removeEventListener: (type, listener) => removeListener(documentListeners, type, listener),
   };
 
   const fetcher = async (url, options) => {
@@ -99,13 +98,10 @@ function createHarness({ responses = [], permission = "granted" } = {}) {
     app,
     browser,
     device,
+    document,
     elements,
     requests,
     scheduled,
-    start() {
-      elements.action.click();
-      return settle();
-    },
     locate(latitude = 0, longitude = 0) {
       positionSuccess({ coords: { latitude, longitude } });
       return settle();
@@ -115,6 +111,14 @@ function createHarness({ responses = [], permission = "granted" } = {}) {
     },
     orient(event = { webkitCompassHeading: 0 }) {
       browser.dispatch("deviceorientation", event);
+    },
+    setVisibility(state) {
+      document.visibilityState = state;
+      dispatch(documentListeners, "visibilitychange");
+      return settle();
+    },
+    hasTimer(delay) {
+      return [...scheduled.values()].some((timer) => timer.delay === delay);
     },
     fireTimer(delay) {
       const entry = [...scheduled.entries()].find(([, timer]) => timer.delay === delay);
@@ -152,7 +156,7 @@ function shopsAt(...locations) {
   };
 }
 
-test("the user can start the compass and see the nearest shop direction and distance", async () => {
+test("the app auto-starts on mount and shows the nearest shop direction and distance without any button", async () => {
   const harness = createHarness({
     responses: [
       shopsAt(
@@ -162,7 +166,7 @@ test("the user can start the compass and see the nearest shop direction and dist
     ],
   });
 
-  await harness.start();
+  await settle();
   harness.orient({ webkitCompassHeading: 0 });
   await harness.locate();
 
@@ -171,16 +175,17 @@ test("the user can start the compass and see the nearest shop direction and dist
   assert.equal(harness.elements.needle.style.transform, "rotate(0deg)");
   assert.equal(harness.elements.compass.attributes["aria-label"], "Compass pointing toward the nearest shop");
   assert.equal(harness.requests.length, 1);
+  assert.equal(harness.document.getElementById("action"), null);
 });
 
-test("an empty search keeps checking and displays a later result after one minute", async () => {
+test("an empty search keeps checking every minute and displays a later result", async () => {
   const harness = createHarness({ responses: [{ elements: [] }, shopAt({ latitude: 0.004, longitude: 0 })] });
-  await harness.start();
+  await settle();
   harness.orient();
   await harness.locate();
 
   assert.equal(harness.elements.status.textContent, "No shop within 10km radius");
-  assert.ok([...harness.scheduled.values()].some((timer) => timer.delay === 60_000));
+  assert.ok(harness.hasTimer(60_000));
 
   await harness.fireTimer(60_000);
   assert.equal(harness.elements.status.textContent, "Nearest shop");
@@ -188,17 +193,30 @@ test("an empty search keeps checking and displays a later result after one minut
   assert.equal(harness.requests.length, 2);
 });
 
-test("the app recalculates after the user moves 500 metres", async () => {
+test("moving 500 metres updates distance and nearest shop live without triggering a new fetch", async () => {
   const harness = createHarness({
-    responses: [shopAt({ latitude: 0.004, longitude: 0 }), shopAt({ latitude: 0.008, longitude: 0 })],
+    responses: [
+      shopsAt(
+        { latitude: 0.002, longitude: 0 },
+        { latitude: 0.008, longitude: 0 },
+      ),
+      shopAt({ latitude: 0.006, longitude: 0 }),
+    ],
   });
-  await harness.start();
+  await settle();
   harness.orient();
-  await harness.locate();
-  assert.equal(harness.elements.distance.textContent, "445 m");
+  await harness.locate(0, 0);
+  assert.equal(harness.elements.distance.textContent, "222 m");
+  assert.equal(harness.elements.needle.style.transform, "rotate(0deg)");
+  assert.equal(harness.requests.length, 1);
 
-  await harness.locate(0.005);
-  assert.equal(harness.elements.distance.textContent, "334 m");
+  await harness.locate(0.006, 0);
+  assert.equal(harness.elements.distance.textContent, "222 m");
+  assert.equal(harness.requests.length, 1);
+
+  await harness.fireTimer(60_000);
+  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.distance.textContent, "0 m");
   assert.equal(harness.requests.length, 2);
 });
 
@@ -211,7 +229,7 @@ test("when no shop is in the first radius, the closest shop from a wider radius 
       ),
     ],
   });
-  await harness.start();
+  await settle();
   harness.orient();
   await harness.locate();
 
@@ -219,25 +237,93 @@ test("when no shop is in the first radius, the closest shop from a wider radius 
   assert.equal(harness.elements.distance.textContent, "1.6 km");
 });
 
-test("permission and shop-data failures are shown clearly with a retry action", async () => {
-  const denied = createHarness({ permission: "denied" });
-  await denied.start();
-  assert.match(denied.elements.status.textContent, /Compass permission is required/);
-  assert.equal(denied.elements.action.textContent, "Retry");
+test("visibility changes pause the 1-minute refresh when hidden and refresh immediately when visible", async () => {
+  const harness = createHarness({
+    responses: [
+      shopAt({ latitude: 0.004, longitude: 0 }),
+      shopAt({ latitude: 0.002, longitude: 0 }),
+    ],
+  });
+  await settle();
+  harness.orient();
+  await harness.locate();
+  assert.equal(harness.requests.length, 1);
+  assert.ok(harness.hasTimer(60_000));
 
-  const unavailable = createHarness({ responses: [new Error("offline"), new Error("offline")] });
-  await unavailable.start();
-  unavailable.orient();
-  await unavailable.locate();
-  assert.match(unavailable.elements.status.textContent, /Shop data is unavailable/);
-  assert.equal(unavailable.elements.action.textContent, "Retry");
+  await harness.setVisibility("hidden");
+  assert.equal(harness.hasTimer(60_000), false);
+
+  await harness.setVisibility("visible");
+  assert.equal(harness.requests.length, 2);
+  assert.equal(harness.elements.distance.textContent, "222 m");
+  assert.ok(harness.hasTimer(60_000));
+});
+
+test("blocking permission and sensor errors instruct the user to refresh the app", async () => {
+  const deniedCompass = createHarness({ permission: "denied" });
+  await settle();
+  assert.match(deniedCompass.elements.status.textContent, /Compass permission is required/);
+  assert.match(deniedCompass.elements.status.textContent, /refresh/i);
+
+  const missingSensor = createHarness();
+  await settle();
+  await missingSensor.fireTimer(5_000);
+  assert.match(missingSensor.elements.status.textContent, /Compass sensor data is unavailable/);
+  assert.match(missingSensor.elements.status.textContent, /refresh/i);
+
+  const deniedLocation = createHarness();
+  await settle();
+  deniedLocation.locationError(1);
+  assert.match(deniedLocation.elements.status.textContent, /Location permission is required/);
+  assert.match(deniedLocation.elements.status.textContent, /refresh/i);
+});
+
+test("missing compass sensor data shows a warning and recovers when a heading arrives", async () => {
+  const harness = createHarness({
+    responses: [shopAt({ latitude: 0, longitude: 0.004 })],
+  });
+  await settle();
+  await harness.locate();
+  assert.equal(harness.elements.status.textContent, "Nearest shop");
+
+  await harness.fireTimer(5_000);
+  assert.match(harness.elements.status.textContent, /Compass sensor data is unavailable/);
+  assert.equal(harness.elements.distance.textContent, "—");
+  assert.equal(harness.elements.needle.style.transform, "rotate(0deg)");
+
+  harness.orient({ alpha: 90, absolute: true });
+  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.distance.textContent, "445 m");
+  assert.equal(harness.elements.needle.style.transform, "rotate(180deg)");
+  assert.ok(harness.hasTimer(60_000));
+});
+
+test("shop-data failures show an error and retry automatically after one minute", async () => {
+  const harness = createHarness({
+    responses: [
+      new Error("offline"),
+      new Error("offline"),
+      shopAt({ latitude: 0.004, longitude: 0 }),
+    ],
+  });
+  await settle();
+  harness.orient();
+  await harness.locate();
+
+  assert.match(harness.elements.status.textContent, /Shop data is unavailable/);
+  assert.match(harness.elements.status.textContent, /automatically/i);
+  assert.ok(harness.hasTimer(60_000));
+
+  await harness.fireTimer(60_000);
+  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.distance.textContent, "445 m");
 });
 
 test("falls back to the secondary shop-data endpoint when the primary fails", async () => {
   const harness = createHarness({
     responses: [{ ok: false }, shopAt({ latitude: 0.004, longitude: 0 })],
   });
-  await harness.start();
+  await settle();
   harness.orient();
   await harness.locate();
 
@@ -247,27 +333,9 @@ test("falls back to the secondary shop-data endpoint when the primary fails", as
   assert.notEqual(harness.requests[0].url, harness.requests[1].url);
 });
 
-test("missing compass sensor events are reported as a blocking failure", async () => {
-  const harness = createHarness();
-  await harness.start();
-  await harness.fireTimer(5_000);
-
-  assert.match(harness.elements.status.textContent, /Compass sensor data is unavailable/);
-  assert.equal(harness.elements.action.textContent, "Retry");
-});
-
-test("location permission failure explains why the app cannot work", async () => {
-  const harness = createHarness();
-  await harness.start();
-  harness.locationError(1);
-
-  assert.match(harness.elements.status.textContent, /Location permission is required/);
-  assert.equal(harness.elements.action.textContent, "Retry");
-});
-
-test("a network error retries automatically when the connection returns", async () => {
+test("a network error retries automatically when the connection returns mid-session", async () => {
   const harness = createHarness({ responses: [shopAt({ latitude: 0.004, longitude: 0 })] });
-  await harness.start();
+  await settle();
   harness.orient();
   harness.device.onLine = false;
   await harness.locate();
@@ -277,5 +345,24 @@ test("a network error retries automatically when the connection returns", async 
   harness.browser.dispatch("online");
   await settle();
   assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.requests.length, 1);
+});
+
+test("starting while offline automatically starts once the connection returns", async () => {
+  const harness = createHarness({
+    onLine: false,
+    responses: [shopAt({ latitude: 0.004, longitude: 0 })],
+  });
+  await settle();
+  assert.match(harness.elements.status.textContent, /No internet connection/);
+
+  harness.device.onLine = true;
+  harness.browser.dispatch("online");
+  await settle();
+  harness.orient();
+  await harness.locate();
+
+  assert.equal(harness.elements.status.textContent, "Nearest shop");
+  assert.equal(harness.elements.distance.textContent, "445 m");
   assert.equal(harness.requests.length, 1);
 });

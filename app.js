@@ -1,6 +1,5 @@
 const SEARCH_RADII_METRES = [1_000, 2_000, 5_000, 10_000];
-const REFRESH_INTERVAL_MS = 1_000;
-const MOVEMENT_THRESHOLD_METRES = 500;
+const REFRESH_INTERVAL_MS = 60_000;
 const OVERPASS_URLS = [
   "https://overpass.private.coffee/api/interpreter",
   "https://overpass-api.de/api/interpreter",
@@ -67,7 +66,7 @@ function elementCoordinates(element) {
   return null;
 }
 
-async function requestShopElementsFrom(url, query, location, fetcher) {
+async function requestShopElementsFrom(url, query, fetcher) {
   const controller = new AbortController();
   const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let response;
@@ -90,10 +89,7 @@ async function requestShopElementsFrom(url, query, location, fetcher) {
     .map((element) => {
       const coordinates = elementCoordinates(element);
       if (!coordinates) return null;
-      return {
-        location: coordinates,
-        distance: distanceBetween(location, coordinates),
-      };
+      return { location: coordinates };
     })
     .filter(Boolean);
 }
@@ -104,7 +100,7 @@ async function requestShopElements(location, fetcher) {
 
   for (const url of OVERPASS_URLS) {
     try {
-      return await requestShopElementsFrom(url, query, location, fetcher);
+      return await requestShopElementsFrom(url, query, fetcher);
     } catch (error) {
       lastError = error;
     }
@@ -113,11 +109,14 @@ async function requestShopElements(location, fetcher) {
   throw lastError ?? new Error("shop-data");
 }
 
-async function findNearestShop(location, fetcher) {
-  const elements = await requestShopElements(location, fetcher);
+function selectNearestShop(location, elements) {
+  const withDistance = elements.map((element) => ({
+    location: element.location,
+    distance: distanceBetween(location, element.location),
+  }));
 
   for (const radius of SEARCH_RADII_METRES) {
-    const inRadius = elements.filter((element) => element.distance <= radius);
+    const inRadius = withDistance.filter((element) => element.distance <= radius);
     if (inRadius.length === 0) continue;
 
     inRadius.sort((first, second) => first.distance - second.distance);
@@ -157,56 +156,46 @@ export function mountCompassApp({
   const distance = document.getElementById("distance");
   const compass = document.getElementById("compass");
   const needle = document.getElementById("needle");
-  const action = document.getElementById("action");
 
-  let state = "idle";
+  let state = "starting";
   let errorKind = null;
   let errorMessage = "";
   let latestLocation = null;
-  let searchedLocation = null;
+  let cachedElements = null;
   let selectedShop = null;
   let heading = null;
   let watchId = null;
   let refreshTimer = null;
   let sensorTimer = null;
   let searching = false;
-  let refreshPending = false;
+  let hasSearched = false;
+  let started = false;
+  let stopped = false;
   let compassPermissionGranted = false;
+  let compassUnavailable = false;
+
+  function isHidden() {
+    return document.visibilityState === "hidden";
+  }
 
   function render() {
-    if (state === "idle") {
-      status.textContent = "Tap Start to allow location and compass access.";
-      distance.textContent = "—";
-      action.textContent = "Start";
-      action.disabled = false;
-    } else if (state === "starting") {
+    if (state === "starting") {
       status.textContent = "Requesting access…";
       distance.textContent = "—";
-      action.textContent = "Starting";
-      action.disabled = true;
     } else if (state === "searching") {
       status.textContent = "Searching nearby shops…";
       distance.textContent = "—";
-      action.textContent = "Searching";
-      action.disabled = true;
     } else if (state === "result") {
       status.textContent = "Nearest shop";
       distance.textContent = formatDistance(selectedShop.distance);
-      action.textContent = "Refresh";
-      action.disabled = false;
     } else if (state === "empty") {
       status.textContent = "No shop within 10km radius";
       distance.textContent = "—";
-      action.textContent = "Search again";
-      action.disabled = false;
     } else {
       status.textContent = errorMessage;
       distance.textContent = "—";
-      action.textContent = "Retry";
-      action.disabled = false;
     }
 
-    action.hidden = false;
     if (selectedShop && heading !== null) {
       const relativeDirection = normalizeDegrees(selectedShop.bearing - heading);
       needle.style.transform = `rotate(${relativeDirection}deg)`;
@@ -217,11 +206,34 @@ export function mountCompassApp({
     }
   }
 
-  function showError(message, kind) {
+  function clearRefreshTimer() {
+    if (refreshTimer !== null) {
+      clearTimeoutFn(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function scheduleRefresh() {
+    clearRefreshTimer();
+    if (stopped || isHidden() || !started || !latestLocation || !compassPermissionGranted) return;
+    if (state === "error" && errorKind !== "shop-data") return;
+
+    refreshTimer = setTimeoutFn(() => {
+      refreshTimer = null;
+      runSearch();
+    }, REFRESH_INTERVAL_MS);
+  }
+
+  function showError(message, kind, { blocking = false } = {}) {
     state = "error";
     errorKind = kind;
     errorMessage = message;
     selectedShop = null;
+    if (blocking) {
+      stopped = true;
+      cachedElements = null;
+      stopSensorsAndLocation();
+    }
     render();
   }
 
@@ -233,114 +245,199 @@ export function mountCompassApp({
       clearTimeoutFn(sensorTimer);
       sensorTimer = null;
     }
+    if (compassUnavailable) {
+      compassUnavailable = false;
+      if (state === "error" && errorKind === "compass") {
+        errorKind = null;
+        errorMessage = "";
+        if (cachedElements !== null && latestLocation) {
+          selectedShop = selectNearestShop(latestLocation, cachedElements);
+          state = selectedShop ? "result" : "empty";
+        } else if (searching) {
+          state = "searching";
+        } else {
+          state = "starting";
+        }
+        scheduleRefresh();
+      }
+    }
     render();
   }
 
-  function stopTracking() {
+  function stopSensorsAndLocation() {
     if (watchId !== null && device.geolocation) device.geolocation.clearWatch(watchId);
-    if (refreshTimer !== null) clearTimeoutFn(refreshTimer);
+    clearRefreshTimer();
     if (sensorTimer !== null) clearTimeoutFn(sensorTimer);
     browser.removeEventListener("deviceorientation", onOrientation);
     browser.removeEventListener("deviceorientationabsolute", onOrientation);
     watchId = null;
-    refreshTimer = null;
     sensorTimer = null;
   }
 
+  function stopTracking() {
+    stopped = true;
+    stopSensorsAndLocation();
+    browser.removeEventListener("online", onOnline);
+    browser.removeEventListener("offline", onOffline);
+    document.removeEventListener?.("visibilitychange", onVisibilityChange);
+  }
+
   async function runSearch() {
-    if (!latestLocation) return;
-    if (searching) {
-      refreshPending = true;
-      return;
-    }
+    if (stopped || !latestLocation || searching || isHidden()) return;
     if (device.onLine === false) {
-      showError("No internet connection. Reconnect and tap Retry.", "network");
+      clearRefreshTimer();
+      showError("No internet connection. Waiting to reconnect…", "network");
       return;
     }
 
     searching = true;
-    refreshPending = false;
-    if (refreshTimer !== null) {
-      clearTimeoutFn(refreshTimer);
-      refreshTimer = null;
+    hasSearched = true;
+    clearRefreshTimer();
+
+    if (state !== "result" && state !== "empty" && !compassUnavailable) {
+      state = "searching";
+      render();
     }
-    searchedLocation = { ...latestLocation };
-    state = "searching";
-    render();
 
     try {
-      selectedShop = await findNearestShop(searchedLocation, fetcher);
-      if (state === "error" && errorKind === "compass") return;
+      const elements = await requestShopElements(latestLocation, fetcher);
+      if (stopped || (state === "error" && errorKind === "network")) return;
+      cachedElements = elements;
+      if (compassUnavailable) {
+        if (state !== "error" || errorKind !== "compass") {
+          showError(
+            "Compass sensor data is unavailable. Check compass access and refresh the app.",
+            "compass",
+          );
+        }
+        return;
+      }
+      selectedShop = selectNearestShop(latestLocation, cachedElements);
       state = selectedShop ? "result" : "empty";
       errorKind = null;
+      errorMessage = "";
+      render();
     } catch {
-      if (state === "error" && errorKind === "compass") return;
+      if (stopped) return;
       const isOffline = device.onLine === false;
       showError(
         isOffline
-          ? "No internet connection. Reconnect and tap Retry."
-          : "Shop data is unavailable. Check your connection and tap Retry.",
+          ? "No internet connection. Waiting to reconnect…"
+          : "Shop data is unavailable. Retrying automatically in 1 minute.",
         isOffline ? "network" : "shop-data",
       );
     } finally {
       searching = false;
-      if (state !== "error") render();
-      if (refreshPending && state !== "error") {
-        refreshPending = false;
-        runSearch();
-      } else if (state === "result" || state === "empty") {
-        refreshTimer = setTimeoutFn(() => {
-          refreshTimer = null;
-          runSearch();
-        }, REFRESH_INTERVAL_MS);
-      }
+      scheduleRefresh();
     }
   }
 
   function onPosition(position) {
+    if (stopped) return;
     latestLocation = locationFromPosition(position);
-    if (!searchedLocation || distanceBetween(searchedLocation, latestLocation) >= MOVEMENT_THRESHOLD_METRES) {
+
+    if (cachedElements !== null && (state === "result" || state === "empty")) {
+      selectedShop = selectNearestShop(latestLocation, cachedElements);
+      state = selectedShop ? "result" : "empty";
+      render();
+    }
+
+    if (!hasSearched && !searching && !isHidden()) {
       runSearch();
     }
   }
 
   function onLocationError(error) {
     if (error.code === 1) {
-      stopTracking();
-      showError("Location permission is required. Allow location access and tap Retry.", "permission");
+      showError(
+        "Location permission is required. Allow location access and refresh the app.",
+        "permission",
+        { blocking: true },
+      );
     } else if (error.code === 2) {
-      showError("Your location is unavailable. Check device location settings and tap Retry.", "location");
+      showError(
+        "Your location is unavailable. Check device location settings and refresh the app.",
+        "location",
+        { blocking: true },
+      );
     } else {
-      showError("Could not get your location. Check device location settings and tap Retry.", "location");
+      showError(
+        "Could not get your location. Check device location settings and refresh the app.",
+        "location",
+        { blocking: true },
+      );
+    }
+  }
+
+  function onOnline() {
+    if (stopped || state !== "error" || errorKind !== "network") return;
+    if (started && latestLocation && compassPermissionGranted) {
+      runSearch();
+    } else if (!started) {
+      start();
+    }
+  }
+
+  function onOffline() {
+    if (stopped) return;
+    clearRefreshTimer();
+    showError("No internet connection. Waiting to reconnect…", "network");
+  }
+
+  function onVisibilityChange() {
+    if (stopped) return;
+    if (isHidden()) {
+      clearRefreshTimer();
+      return;
+    }
+    if (started && latestLocation && compassPermissionGranted) {
+      if (state === "error" && errorKind === "network" && device.onLine === false) return;
+      runSearch();
     }
   }
 
   async function start() {
-    stopTracking();
+    stopSensorsAndLocation();
     latestLocation = null;
-    searchedLocation = null;
+    cachedElements = null;
     selectedShop = null;
     heading = null;
     errorKind = null;
     errorMessage = "";
+    hasSearched = false;
+    started = false;
+    stopped = false;
     compassPermissionGranted = false;
+    compassUnavailable = false;
     state = "starting";
     render();
 
     if (!browser.isSecureContext) {
-      showError("Location and compass require an HTTPS app address.", "secure-context");
+      showError(
+        "Location and compass require an HTTPS app address. Open it over HTTPS and refresh.",
+        "secure-context",
+        { blocking: true },
+      );
       return;
     }
     if (device.onLine === false) {
-      showError("No internet connection. Reconnect and tap Retry.", "network");
+      showError("No internet connection. Waiting to reconnect…", "network");
       return;
     }
     if (!device.geolocation) {
-      showError("Location is not supported by this browser.", "location");
+      showError(
+        "Location is not supported by this browser. Try a different browser and refresh.",
+        "location",
+        { blocking: true },
+      );
       return;
     }
     if (!browser.DeviceOrientationEvent) {
-      showError("Compass access is not supported by this browser.", "compass");
+      showError(
+        "Compass access is not supported by this browser. Try a different browser and refresh.",
+        "compass",
+        { blocking: true },
+      );
       return;
     }
 
@@ -351,7 +448,11 @@ export function mountCompassApp({
       }
       compassPermissionGranted = true;
     } catch {
-      showError("Compass permission is required. Allow compass access and tap Retry.", "permission");
+      showError(
+        "Compass permission is required. Allow compass access and refresh the app.",
+        "permission",
+        { blocking: true },
+      );
       return;
     }
 
@@ -360,8 +461,13 @@ export function mountCompassApp({
     sensorTimer = setTimeoutFn(() => {
       sensorTimer = null;
       if (heading === null) {
-        stopTracking();
-        showError("Compass sensor data is unavailable. Check compass access and tap Retry.", "compass");
+        compassUnavailable = true;
+        if (state !== "error") {
+          showError(
+            "Compass sensor data is unavailable. Check compass access and refresh the app.",
+            "compass",
+          );
+        }
       }
     }, 5_000);
 
@@ -371,32 +477,21 @@ export function mountCompassApp({
         maximumAge: 0,
         timeout: 15_000,
       });
+      started = true;
     } catch {
-      stopTracking();
-      showError("Could not start location tracking. Allow location access and tap Retry.", "location");
-      return;
+      showError(
+        "Could not start location tracking. Allow location access and refresh the app.",
+        "location",
+        { blocking: true },
+      );
     }
-
   }
 
-  action.addEventListener("click", () => {
-    if (state === "idle" || state === "error" || state === "starting") {
-      start();
-    } else if (latestLocation) {
-      runSearch();
-    }
-  });
+  browser.addEventListener("online", onOnline);
+  browser.addEventListener("offline", onOffline);
+  document.addEventListener?.("visibilitychange", onVisibilityChange);
 
-  browser.addEventListener("online", () => {
-    if (state === "error" && errorKind === "network" && latestLocation && compassPermissionGranted) runSearch();
-  });
-  browser.addEventListener("offline", () => {
-    if (latestLocation && compassPermissionGranted) {
-      showError("No internet connection. Reconnect and tap Retry.", "network");
-    }
-  });
-
-  render();
+  start();
 
   return {
     stop: stopTracking,
