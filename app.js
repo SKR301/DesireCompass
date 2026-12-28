@@ -162,6 +162,8 @@ export function mountCompassApp({
   fetcher = globalThis.fetch,
   setTimeoutFn = globalThis.setTimeout,
   clearTimeoutFn = globalThis.clearTimeout,
+  requestAnimationFrameFn = browser.requestAnimationFrame?.bind(browser),
+  cancelAnimationFrameFn = browser.cancelAnimationFrame?.bind(browser),
 } = {}) {
   const status = document.getElementById("status");
   const distance = document.getElementById("distance");
@@ -176,6 +178,8 @@ export function mountCompassApp({
   let selectedShop = null;
   let heading = null;
   let displayedAngle = null;
+  let targetAngle = null;
+  let animationFrameId = null;
   let watchId = null;
   let refreshTimer = null;
   let sensorTimer = null;
@@ -191,18 +195,50 @@ export function mountCompassApp({
     return document.visibilityState === "hidden";
   }
 
+  function stopNeedleAnimation() {
+    if (animationFrameId !== null && typeof cancelAnimationFrameFn === "function") {
+      cancelAnimationFrameFn(animationFrameId);
+    }
+    animationFrameId = null;
+  }
+
+  function stepNeedleAnimation() {
+    animationFrameId = null;
+    if (stopped || !selectedShop || heading === null || displayedAngle === null || targetAngle === null) {
+      return;
+    }
+    const delta = shortestAngleDelta(displayedAngle, targetAngle);
+    if (Math.abs(delta) < 0.05) {
+      displayedAngle += delta;
+      needle.style.transform = formatRotation(displayedAngle);
+      return;
+    }
+    displayedAngle += delta * HEADING_SMOOTHING;
+    needle.style.transform = formatRotation(displayedAngle);
+    animationFrameId = requestAnimationFrameFn(stepNeedleAnimation);
+  }
+
   function updateNeedle() {
     if (selectedShop && heading !== null) {
-      const targetAngle = normalizeDegrees(selectedShop.bearing - heading);
+      targetAngle = normalizeDegrees(selectedShop.bearing - heading);
+      compass.setAttribute("aria-label", "Compass pointing toward the nearest shop");
       if (displayedAngle === null) {
         displayedAngle = targetAngle;
+        needle.style.transform = formatRotation(displayedAngle);
+        return;
+      }
+      if (typeof requestAnimationFrameFn === "function") {
+        if (animationFrameId === null) {
+          animationFrameId = requestAnimationFrameFn(stepNeedleAnimation);
+        }
       } else {
         displayedAngle += shortestAngleDelta(displayedAngle, targetAngle) * HEADING_SMOOTHING;
+        needle.style.transform = formatRotation(displayedAngle);
       }
-      needle.style.transform = formatRotation(displayedAngle);
-      compass.setAttribute("aria-label", "Compass pointing toward the nearest shop");
     } else {
+      stopNeedleAnimation();
       displayedAngle = null;
+      targetAngle = null;
       needle.style.transform = "rotate(0deg)";
       compass.setAttribute("aria-label", "Compass waiting for a shop direction");
     }
@@ -297,6 +333,7 @@ export function mountCompassApp({
   function stopSensorsAndLocation() {
     if (watchId !== null && device.geolocation) device.geolocation.clearWatch(watchId);
     clearRefreshTimer();
+    stopNeedleAnimation();
     if (sensorTimer !== null) clearTimeoutFn(sensorTimer);
     browser.removeEventListener("deviceorientation", onOrientation);
     browser.removeEventListener("deviceorientationabsolute", onOrientation);
@@ -508,6 +545,7 @@ export function mountCompassApp({
     selectedShop = null;
     heading = null;
     displayedAngle = null;
+    targetAngle = null;
     errorKind = null;
     errorMessage = "";
     hasSearched = false;
