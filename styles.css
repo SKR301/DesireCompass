@@ -93,6 +93,11 @@ body {
     0 1.4rem 3.5rem rgba(0, 0, 0, 0.85);
 }
 
+.compass[data-awaiting-gesture="true"] {
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .compass-rose {
   display: block;
   width: 100%;

@@ -185,6 +185,7 @@ export function mountCompassApp({
   let stopped = false;
   let compassPermissionGranted = false;
   let compassUnavailable = false;
+  let awaitingGesture = false;
 
   function isHidden() {
     return document.visibilityState === "hidden";
@@ -217,7 +218,9 @@ export function mountCompassApp({
       distance.textContent = "";
       distance.hidden = true;
       status.hidden = false;
-      if (state === "starting") {
+      if (state === "awaiting-gesture") {
+        status.textContent = "Tap the compass to start";
+      } else if (state === "starting") {
         status.textContent = "Requesting access…";
       } else if (state === "searching") {
         status.textContent = "Searching nearby shops…";
@@ -297,6 +300,9 @@ export function mountCompassApp({
     if (sensorTimer !== null) clearTimeoutFn(sensorTimer);
     browser.removeEventListener("deviceorientation", onOrientation);
     browser.removeEventListener("deviceorientationabsolute", onOrientation);
+    compass.removeEventListener?.("click", onCompassTap);
+    compass.removeAttribute?.("data-awaiting-gesture");
+    awaitingGesture = false;
     watchId = null;
     sensorTimer = null;
   }
@@ -423,7 +429,79 @@ export function mountCompassApp({
     }
   }
 
-  async function start() {
+  function startSensorsAndLocation() {
+    browser.addEventListener("deviceorientation", onOrientation);
+    browser.addEventListener("deviceorientationabsolute", onOrientation);
+    sensorTimer = setTimeoutFn(() => {
+      sensorTimer = null;
+      if (heading === null) {
+        compassUnavailable = true;
+        if (state !== "error") {
+          showError(
+            "Compass sensor data is unavailable. Check compass access and refresh the app.",
+            "compass",
+          );
+        }
+      }
+    }, 5_000);
+
+    try {
+      watchId = device.geolocation.watchPosition(onPosition, onLocationError, {
+        enableHighAccuracy: true,
+        maximumAge: 0,
+        timeout: 15_000,
+      });
+      started = true;
+    } catch {
+      showError(
+        "Could not start location tracking. Allow location access and refresh the app.",
+        "location",
+        { blocking: true },
+      );
+    }
+  }
+
+  function onCompassTap() {
+    if (!awaitingGesture || stopped) return;
+    awaitingGesture = false;
+    compass.removeEventListener?.("click", onCompassTap);
+    compass.removeAttribute?.("data-awaiting-gesture");
+    state = "starting";
+    render();
+
+    // Call requestPermission synchronously inside the user gesture handler for iOS Safari.
+    let permissionPromise;
+    try {
+      permissionPromise = browser.DeviceOrientationEvent.requestPermission();
+    } catch {
+      showError(
+        "Compass permission is required. Allow compass access and refresh the app.",
+        "permission",
+        { blocking: true },
+      );
+      return;
+    }
+
+    Promise.resolve(permissionPromise)
+      .then((permission) => {
+        if (stopped) return;
+        if (permission !== "granted") {
+          throw new Error("compass-permission");
+        }
+        compassPermissionGranted = true;
+        startSensorsAndLocation();
+      })
+      .catch(() => {
+        if (stopped) return;
+        showError(
+          "Compass permission is required. Allow compass access and refresh the app.",
+          "permission",
+          { blocking: true },
+        );
+      });
+  }
+
+  function start() {
     stopSensorsAndLocation();
     latestLocation = null;
     cachedElements = null;
@@ -469,50 +547,17 @@ export function mountCompassApp({
       return;
     }
 
-    try {
-      if (typeof browser.DeviceOrientationEvent.requestPermission === "function") {
-        const permission = await browser.DeviceOrientationEvent.requestPermission(true);
-        if (permission !== "granted") throw new Error("compass-permission");
-      }
-      compassPermissionGranted = true;
-    } catch {
-      showError(
-        "Compass permission is required. Allow compass access and refresh the app.",
-        "permission",
-        { blocking: true },
-      );
+    if (typeof browser.DeviceOrientationEvent.requestPermission === "function") {
+      awaitingGesture = true;
+      state = "awaiting-gesture";
+      compass.setAttribute("data-awaiting-gesture", "true");
+      compass.addEventListener?.("click", onCompassTap);
+      render();
       return;
     }
 
-    browser.addEventListener("deviceorientation", onOrientation);
-    browser.addEventListener("deviceorientationabsolute", onOrientation);
-    sensorTimer = setTimeoutFn(() => {
-      sensorTimer = null;
-      if (heading === null) {
-        compassUnavailable = true;
-        if (state !== "error") {
-          showError(
-            "Compass sensor data is unavailable. Check compass access and refresh the app.",
-            "compass",
-          );
-        }
-      }
-    }, 5_000);
-
-    try {
-      watchId = device.geolocation.watchPosition(onPosition, onLocationError, {
-        enableHighAccuracy: true,
-        maximumAge: 0,
-        timeout: 15_000,
-      });
-      started = true;
-    } catch {
-      showError(
-        "Could not start location tracking. Allow location access and refresh the app.",
-        "location",
-        { blocking: true },
-      );
-    }
+    compassPermissionGranted = true;
+    startSensorsAndLocation();
   }
 
   browser.addEventListener("online", onOnline);

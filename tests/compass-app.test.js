@@ -9,14 +9,33 @@ class ElementStub {
     this.disabled = false;
     this.style = {};
     this.attributes = {};
+    this.listeners = new Map();
   }
 
   setAttribute(name, value) {
     this.attributes[name] = value;
   }
+
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+
+  addEventListener(type, listener) {
+    const registered = this.listeners.get(type) ?? new Set();
+    registered.add(listener);
+    this.listeners.set(type, registered);
+  }
+
+  removeEventListener(type, listener) {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  dispatch(type, event = {}) {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener(event);
+  }
 }
 
-function createHarness({ responses = [], permission = "granted", onLine = true, visibilityState = "visible" } = {}) {
+function createHarness({ responses = [], permission = null, onLine = true, visibilityState = "visible" } = {}) {
   const elements = Object.fromEntries(
     ["status", "distance", "compass", "needle"].map((id) => [id, new ElementStub()]),
   );
@@ -48,7 +67,9 @@ function createHarness({ responses = [], permission = "granted", onLine = true, 
     removeEventListener: (type, listener) => removeListener(browserListeners, type, listener),
     dispatch: (type, event = {}) => dispatch(browserListeners, type, event),
   };
-  browser.DeviceOrientationEvent.requestPermission = async () => currentPermission;
+  if (permission !== null) {
+    browser.DeviceOrientationEvent.requestPermission = async () => currentPermission;
+  }
 
   const device = {
     onLine,
@@ -111,6 +132,10 @@ function createHarness({ responses = [], permission = "granted", onLine = true, 
     },
     orient(event = { webkitCompassHeading: 0 }) {
       browser.dispatch("deviceorientation", event);
+    },
+    tapCompass() {
+      elements.compass.dispatch("click");
+      return settle();
     },
     setVisibility(state) {
       document.visibilityState = state;
@@ -264,9 +289,28 @@ test("visibility changes pause the 1-minute refresh when hidden and refresh imme
   assert.ok(harness.hasTimer(60_000));
 });
 
+test("iOS Safari waits for a tap on the compass to request permission synchronously", async () => {
+  const granted = createHarness({
+    permission: "granted",
+    responses: [shopAt({ latitude: 0.004, longitude: 0 })],
+  });
+  await settle();
+  assert.equal(granted.elements.status.textContent, "Tap the compass to start");
+  assert.equal(granted.elements.compass.attributes["data-awaiting-gesture"], "true");
+
+  await granted.tapCompass();
+  granted.orient({ webkitCompassHeading: 0 });
+  await granted.locate();
+  assert.equal(granted.elements.compass.attributes["data-awaiting-gesture"], undefined);
+  assert.equal(granted.elements.status.hidden, true);
+  assert.equal(granted.elements.distance.hidden, false);
+  assert.equal(granted.elements.distance.textContent, "445 m");
+});
+
 test("blocking permission and sensor errors instruct the user to refresh the app", async () => {
   const deniedCompass = createHarness({ permission: "denied" });
   await settle();
+  await deniedCompass.tapCompass();
   assert.match(deniedCompass.elements.status.textContent, /Compass permission is required/);
   assert.match(deniedCompass.elements.status.textContent, /refresh/i);
 
