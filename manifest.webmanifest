@@ -1,6 +1,6 @@
 {
-  "name": "Shop Compass",
-  "short_name": "Compass",
+  "name": "DesireCompass",
+  "short_name": "DesireCompass",
   "description": "A simple compass to the nearest alcohol shop.",
   "start_url": "./",
   "scope": "./",

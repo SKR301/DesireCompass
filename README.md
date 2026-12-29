@@ -1,6 +1,6 @@
-# I-Am-A-Pirate
+# DesireCompass
 
-Shop Compass is a minimal installable PWA that points toward the nearest mapped alcohol retail shop and shows its straight-line distance.
+DesireCompass is a minimal installable PWA that points toward the nearest mapped alcohol retail shop and shows its straight-line distance.
 
 ## Run locally
 
