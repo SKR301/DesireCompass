@@ -2,7 +2,7 @@
 
 ## Issue tracking
 
-- Track project work in GitHub Issues for `SKR301/I-Am-A-Pirate`.
+- Track project work in GitHub Issues for `SKR301/DesireCompass`.
 - Apply the `ready-for-agent` label to specs that are ready for implementation.
 - Use existing triage labels; do not invent new triage labels without updating this file.
 
