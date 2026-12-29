@@ -1,4 +1,4 @@
-const CACHE_NAME = "desire-compass-v8";
+const CACHE_NAME = "desire-compass-v9";
 const APP_SHELL = [
   "./",
   "./index.html",

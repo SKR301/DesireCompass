@@ -1,4 +1,5 @@
-const SEARCH_RADII_METRES = [1_000, 2_000, 5_000, 10_000];
+const SEARCH_RADII_KM = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000];
+const MOVEMENT_RESET_METRES = 500;
 const REFRESH_INTERVAL_MS = 60_000;
 const OVERPASS_URLS = [
   "https://overpass.private.coffee/api/interpreter",
@@ -55,14 +56,14 @@ function formatDistance(metres) {
   return `${(metres / 1_000).toFixed(1)} km`;
 }
 
-function makeOverpassQuery(location) {
+function makeOverpassQuery(location, radiusMetres) {
   const latitude = location.latitude.toFixed(6);
   const longitude = location.longitude.toFixed(6);
 
   return `[out:json][timeout:25];
 (
-  nwr["shop"~"^(alcohol|wine|beer)$"](around:10000,${latitude},${longitude});
-  nwr["shop"="beverages"]["drink:alcohol"="yes"](around:10000,${latitude},${longitude});
+  nwr["shop"~"^(alcohol|wine|beer)$"](around:${radiusMetres},${latitude},${longitude});
+  nwr["shop"="beverages"]["drink:alcohol"="yes"](around:${radiusMetres},${latitude},${longitude});
 );
 out center;`;
 }
@@ -105,8 +106,8 @@ async function requestShopElementsFrom(url, query, fetcher) {
     .filter(Boolean);
 }
 
-async function requestShopElements(location, fetcher) {
-  const query = makeOverpassQuery(location);
+async function requestShopElements(location, radiusMetres, fetcher) {
+  const query = makeOverpassQuery(location, radiusMetres);
   let lastError = null;
 
   for (const url of OVERPASS_URLS) {
@@ -121,25 +122,20 @@ async function requestShopElements(location, fetcher) {
 }
 
 function selectNearestShop(location, elements) {
+  if (elements.length === 0) return null;
+
   const withDistance = elements.map((element) => ({
     location: element.location,
     distance: distanceBetween(location, element.location),
   }));
+  withDistance.sort((first, second) => first.distance - second.distance);
+  const nearest = withDistance[0];
 
-  for (const radius of SEARCH_RADII_METRES) {
-    const inRadius = withDistance.filter((element) => element.distance <= radius);
-    if (inRadius.length === 0) continue;
-
-    inRadius.sort((first, second) => first.distance - second.distance);
-    const nearest = inRadius[0];
-    return {
-      location: nearest.location,
-      distance: nearest.distance,
-      bearing: normalizeDegrees(bearingBetween(location, nearest.location)),
-    };
-  }
-
-  return null;
+  return {
+    location: nearest.location,
+    distance: nearest.distance,
+    bearing: normalizeDegrees(bearingBetween(location, nearest.location)),
+  };
 }
 
 function locationFromPosition(position) {
@@ -173,7 +169,11 @@ export function mountCompassApp({
   let state = "starting";
   let errorKind = null;
   let errorMessage = "";
+  let searchStatusMessage = "Searching nearby shops…";
+  let emptyMessage = "";
   let latestLocation = null;
+  let lastSearchLocation = null;
+  let activeRadiusIndex = 0;
   let cachedElements = null;
   let selectedShop = null;
   let heading = null;
@@ -259,9 +259,9 @@ export function mountCompassApp({
       } else if (state === "starting") {
         status.textContent = "Requesting access…";
       } else if (state === "searching") {
-        status.textContent = "Searching nearby shops…";
+        status.textContent = searchStatusMessage;
       } else if (state === "empty") {
-        status.textContent = "No shop within 10km radius";
+        status.textContent = emptyMessage || "No shop within 20000 km. Retrying in 1 minute.";
       } else {
         status.textContent = errorMessage;
       }
@@ -319,6 +319,8 @@ export function mountCompassApp({
         if (cachedElements !== null && latestLocation) {
           selectedShop = selectNearestShop(latestLocation, cachedElements);
           state = selectedShop ? "result" : "empty";
+        } else if (emptyMessage) {
+          state = "empty";
         } else if (searching) {
           state = "searching";
         } else {
@@ -364,15 +366,87 @@ export function mountCompassApp({
     hasSearched = true;
     clearRefreshTimer();
 
-    if (state !== "result" && state !== "empty" && !compassUnavailable) {
-      state = "searching";
-      render();
+    if (lastSearchLocation && distanceBetween(lastSearchLocation, latestLocation) >= MOVEMENT_RESET_METRES) {
+      activeRadiusIndex = 0;
     }
+    const startIndex = activeRadiusIndex;
+    let lastEmptyRadiusKm = null;
 
     try {
-      const elements = await requestShopElements(latestLocation, fetcher);
-      if (stopped || (state === "error" && errorKind === "network")) return;
-      cachedElements = elements;
+      for (let index = startIndex; index < SEARCH_RADII_KM.length; index += 1) {
+        if (stopped || device.onLine === false) return;
+        const radiusKm = SEARCH_RADII_KM[index];
+        const radiusMetres = radiusKm * 1_000;
+        searchStatusMessage = index === 0 ? "Searching nearby shops…" : `Search extended till ${radiusKm} km`;
+
+        if (state !== "result" && !compassUnavailable) {
+          state = "searching";
+          render();
+        }
+
+        let elements;
+        try {
+          elements = await requestShopElements(latestLocation, radiusMetres, fetcher);
+        } catch {
+          if (stopped) return;
+          if (device.onLine === false) {
+            showError("No internet connection. Waiting to reconnect…", "network");
+            return;
+          }
+          if (lastEmptyRadiusKm !== null) {
+            cachedElements = [];
+            selectedShop = null;
+            activeRadiusIndex = 0;
+            lastSearchLocation = latestLocation;
+            emptyMessage = `No shop within ${lastEmptyRadiusKm} km. Retrying in 1 minute.`;
+            if (!compassUnavailable) {
+              state = "empty";
+              errorKind = null;
+              errorMessage = "";
+              render({ updateCompass: true });
+            }
+            return;
+          }
+          showError(
+            "Shop data is unavailable. Retrying automatically in 1 minute.",
+            "shop-data",
+          );
+          return;
+        }
+
+        if (stopped || (state === "error" && errorKind === "network")) return;
+        const nearest = selectNearestShop(latestLocation, elements);
+        if (nearest) {
+          cachedElements = elements;
+          activeRadiusIndex = index;
+          lastSearchLocation = latestLocation;
+          emptyMessage = "";
+          if (compassUnavailable) {
+            if (state !== "error" || errorKind !== "compass") {
+              showError(
+                "Compass sensor data is unavailable. Check compass access and refresh the app.",
+                "compass",
+              );
+            }
+            return;
+          }
+          selectedShop = nearest;
+          state = "result";
+          errorKind = null;
+          errorMessage = "";
+          render({ updateCompass: true });
+          return;
+        }
+
+        lastEmptyRadiusKm = radiusKm;
+        activeRadiusIndex = 0;
+      }
+
+      cachedElements = [];
+      selectedShop = null;
+      activeRadiusIndex = 0;
+      lastSearchLocation = latestLocation;
+      emptyMessage = `No shop within ${lastEmptyRadiusKm} km. Retrying in 1 minute.`;
       if (compassUnavailable) {
         if (state !== "error" || errorKind !== "compass") {
           showError(
@@ -382,20 +456,10 @@ export function mountCompassApp({
         }
         return;
       }
-      selectedShop = selectNearestShop(latestLocation, cachedElements);
-      state = selectedShop ? "result" : "empty";
+      state = "empty";
       errorKind = null;
       errorMessage = "";
       render({ updateCompass: true });
-    } catch {
-      if (stopped) return;
-      const isOffline = device.onLine === false;
-      showError(
-        isOffline
-          ? "No internet connection. Waiting to reconnect…"
-          : "Shop data is unavailable. Retrying automatically in 1 minute.",
-        isOffline ? "network" : "shop-data",
-      );
     } finally {
       searching = false;
       scheduleRefresh();
@@ -541,6 +605,8 @@ export function mountCompassApp({
   function start() {
     stopSensorsAndLocation();
     latestLocation = null;
+    lastSearchLocation = null;
+    activeRadiusIndex = 0;
     cachedElements = null;
     selectedShop = null;
     heading = null;
@@ -548,6 +614,8 @@ export function mountCompassApp({
     targetAngle = null;
     errorKind = null;
     errorMessage = "";
+    searchStatusMessage = "Searching nearby shops…";
+    emptyMessage = "";
     hasSearched = false;
     started = false;
     stopped = false;

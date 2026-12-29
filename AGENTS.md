@@ -17,7 +17,7 @@
 - Build a minimal, installable PWA for Android and iOS.
 - Keep the application client-side with no custom app backend. Use a static HTTPS origin and call the free shop-data service directly from the device.
 - Keep the POC free, accepting that public OpenStreetMap data services may have coverage and availability limits.
-- Fetch nearby alcohol retail POIs once within 10 km per refresh, then apply the 1/2/5/10 km progression on-device to limit requests to the public data service.
+- Fetch nearby alcohol retail POIs incrementally across `1 → 2 → 5 → 10 → 20 → 50 → 100 → 200 → 500 → 1000 → 2000 → 5000 → 10000 → 20000 km`, stopping at the first radius with results and remembering the winning radius for the next refresh.
 - Keep this file current when project vocabulary, issue workflow, or architectural decisions change.
 
 ## Testing direction

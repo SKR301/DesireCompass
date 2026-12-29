@@ -205,20 +205,31 @@ test("the app auto-starts on mount and shows the nearest shop direction and dist
   assert.equal(harness.document.getElementById("action"), null);
 });
 
+function requestRadiusMetres(request) {
+  const decoded = decodeURIComponent(request.options.body);
+  const match = decoded.match(/around:(\d+),/);
+  return match ? Number(match[1]) : null;
+}
+
 test("an empty search keeps checking every minute and displays a later result", async () => {
-  const harness = createHarness({ responses: [{ elements: [] }, shopAt({ latitude: 0.004, longitude: 0 })] });
+  const allEmpty = Array.from({ length: 14 }, () => ({ elements: [] }));
+  const harness = createHarness({ responses: [...allEmpty, shopAt({ latitude: 0.004, longitude: 0 })] });
   await settle();
   harness.orient();
   await harness.locate();
 
-  assert.equal(harness.elements.status.textContent, "No shop within 10km radius");
+  assert.equal(harness.elements.status.textContent, "No shop within 20000 km. Retrying in 1 minute.");
+  assert.equal(harness.requests.length, 14);
+  assert.equal(requestRadiusMetres(harness.requests[0]), 1_000);
+  assert.equal(requestRadiusMetres(harness.requests[13]), 20_000_000);
   assert.ok(harness.hasTimer(60_000));
 
   await harness.fireTimer(60_000);
   assert.equal(harness.elements.status.hidden, true);
   assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "445 m");
-  assert.equal(harness.requests.length, 2);
+  assert.equal(harness.requests.length, 15);
+  assert.equal(requestRadiusMetres(harness.requests[14]), 1_000);
 });
 
 test("moving 500 metres updates distance and nearest shop live without triggering a new fetch", async () => {
@@ -252,6 +263,7 @@ test("moving 500 metres updates distance and nearest shop live without triggerin
 test("when no shop is in the first radius, the closest shop from a wider radius is shown", async () => {
   const harness = createHarness({
     responses: [
+      { elements: [] },
       shopsAt(
         { latitude: 0.014, longitude: 0 },
         { latitude: 0.04, longitude: 0 },
@@ -262,9 +274,124 @@ test("when no shop is in the first radius, the closest shop from a wider radius 
   harness.orient();
   await harness.locate();
 
+  assert.equal(harness.requests.length, 2);
+  assert.equal(requestRadiusMetres(harness.requests[0]), 1_000);
+  assert.equal(requestRadiusMetres(harness.requests[1]), 2_000);
   assert.equal(harness.elements.status.hidden, true);
   assert.equal(harness.elements.distance.hidden, false);
   assert.equal(harness.elements.distance.textContent, "1.6 km");
+});
+
+test("search expands incrementally past 10 km, shows status, remembers winning radius, and resets after moving", async () => {
+  const radiiSeen = [];
+  const statusesDuringFetch = [];
+  let responseIndex = 0;
+  const mockResponses = [
+    { elements: [] },
+    { elements: [] },
+    { elements: [] },
+    { elements: [] },
+    { elements: [] },
+    shopAt({ latitude: 0.3, longitude: 0 }),
+    shopAt({ latitude: 0.3, longitude: 0 }),
+    shopAt({ latitude: 0.004, longitude: 0 }),
+  ];
+  const customElements = Object.fromEntries(
+    ["status", "distance", "compass", "needle"].map((id) => [id, new ElementStub()]),
+  );
+  const browserListeners = new Map();
+  let positionSuccess;
+  const browser = {
+    isSecureContext: true,
+    DeviceOrientationEvent: class DeviceOrientationEvent {},
+    addEventListener: (type, listener) => {
+      const set = browserListeners.get(type) ?? new Set();
+      set.add(listener);
+      browserListeners.set(type, set);
+    },
+    removeEventListener: (type, listener) => browserListeners.get(type)?.delete(listener),
+  };
+  const scheduled = new Map();
+  let nextTimerId = 0;
+  mountCompassApp({
+    document: {
+      visibilityState: "visible",
+      getElementById: (id) => customElements[id] ?? null,
+    },
+    browser,
+    device: {
+      onLine: true,
+      geolocation: {
+        watchPosition(success) {
+          positionSuccess = success;
+          return 1;
+        },
+        clearWatch() {},
+      },
+    },
+    fetcher: async (_url, options) => {
+      radiiSeen.push(requestRadiusMetres({ options }));
+      statusesDuringFetch.push(customElements.status.textContent);
+      return { ok: true, json: async () => mockResponses[responseIndex++] ?? { elements: [] } };
+    },
+    setTimeoutFn(callback, delay) {
+      const id = ++nextTimerId;
+      scheduled.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeoutFn(id) {
+      scheduled.delete(id);
+    },
+  });
+
+  await settle();
+  for (const listener of browserListeners.get("deviceorientation") ?? []) {
+    listener({ webkitCompassHeading: 0 });
+  }
+  positionSuccess({ coords: { latitude: 0, longitude: 0 } });
+  await settle();
+
+  assert.deepEqual(radiiSeen, [1_000, 2_000, 5_000, 10_000, 20_000, 50_000]);
+  assert.ok(statusesDuringFetch.includes("Search extended till 2 km"));
+  assert.ok(statusesDuringFetch.includes("Search extended till 20 km"));
+  assert.ok(statusesDuringFetch.includes("Search extended till 50 km"));
+  assert.equal(customElements.distance.textContent, "33.4 km");
+
+  // 1-minute refresh starts at remembered 50 km radius
+  const refreshEntry = [...scheduled.entries()].find(([, timer]) => timer.delay === 60_000);
+  assert.ok(refreshEntry);
+  scheduled.delete(refreshEntry[0]);
+  refreshEntry[1].callback();
+  await settle();
+  assert.equal(radiiSeen.at(-1), 50_000);
+
+  // Moving >= 500 m resets the next refresh back to 1 km
+  positionSuccess({ coords: { latitude: 0.01, longitude: 0 } });
+  const refreshEntry2 = [...scheduled.entries()].find(([, timer]) => timer.delay === 60_000);
+  assert.ok(refreshEntry2);
+  scheduled.delete(refreshEntry2[0]);
+  refreshEntry2[1].callback();
+  await settle();
+  assert.equal(radiiSeen.at(-1), 1_000);
+});
+
+test("when a larger radius fails after earlier empty radii, the last successful empty radius is shown", async () => {
+  const harness = createHarness({
+    responses: [
+      { elements: [] }, // 1 km empty
+      { elements: [] }, // 2 km empty
+      new Error("timeout"), // 5 km primary fails
+      new Error("timeout"), // 5 km secondary fails
+    ],
+  });
+  await settle();
+  harness.orient();
+  await harness.locate();
+
+  assert.equal(harness.elements.status.hidden, false);
+  assert.equal(harness.elements.status.textContent, "No shop within 2 km. Retrying in 1 minute.");
+  assert.equal(harness.elements.distance.hidden, true);
+  assert.ok(harness.hasTimer(60_000));
 });
 
 test("visibility changes pause the 1-minute refresh when hidden and refresh immediately when visible", async () => {
