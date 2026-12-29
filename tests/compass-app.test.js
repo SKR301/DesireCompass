@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mountCompassApp } from "../app.js";
+import { mountCompassApp } from "../src/app.js";
 
 class ElementStub {
   constructor() {

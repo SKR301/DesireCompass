@@ -1,14 +1,17 @@
-const CACHE_NAME = "desire-compass-v10";
+const CACHE_NAME = "desire-compass-v11";
 const APP_SHELL = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./main.js",
-  "./app.js",
   "./manifest.webmanifest",
-  "./map-bg.jpg",
-  "./icon-192.png",
-  "./icon-512.png",
+  "./assets/styles.css",
+  "./assets/map-bg.jpg",
+  "./assets/icon-192.png",
+  "./assets/icon-512.png",
+  "./src/main.js",
+  "./src/app.js",
+  "./src/geo.js",
+  "./src/overpass.js",
+  "./src/compass.js",
 ];
 
 self.addEventListener("install", (event) => {

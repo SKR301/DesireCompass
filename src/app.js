@@ -1,155 +1,23 @@
+import {
+  distanceBetween,
+  formatDistance,
+  locationFromPosition,
+  normalizeDegrees,
+  selectNearestShop,
+} from "./geo.js";
+import { requestShopElements } from "./overpass.js";
+import {
+  HEADING_SMOOTHING,
+  compassHeading,
+  formatRotation,
+  shortestAngleDelta,
+} from "./compass.js";
+
+export { distanceBetween };
+
 const SEARCH_RADII_KM = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000];
 const MOVEMENT_RESET_METRES = 500;
 const REFRESH_INTERVAL_MS = 60_000;
-const OVERPASS_URLS = [
-  "https://overpass.private.coffee/api/interpreter",
-  "https://overpass-api.de/api/interpreter",
-];
-const REQUEST_TIMEOUT_MS = 15_000;
-
-function radians(degrees) {
-  return (degrees * Math.PI) / 180;
-}
-
-export function distanceBetween(first, second) {
-  const earthRadiusMetres = 6_371_000;
-  const latitudeDifference = radians(second.latitude - first.latitude);
-  const longitudeDifference = radians(second.longitude - first.longitude);
-  const firstLatitude = radians(first.latitude);
-  const secondLatitude = radians(second.latitude);
-  const haversine =
-    Math.sin(latitudeDifference / 2) ** 2 +
-    Math.cos(firstLatitude) * Math.cos(secondLatitude) * Math.sin(longitudeDifference / 2) ** 2;
-
-  return earthRadiusMetres * 2 * Math.atan2(Math.sqrt(haversine), Math.sqrt(1 - haversine));
-}
-
-function bearingBetween(first, second) {
-  const firstLatitude = radians(first.latitude);
-  const secondLatitude = radians(second.latitude);
-  const longitudeDifference = radians(second.longitude - first.longitude);
-  const y = Math.sin(longitudeDifference) * Math.cos(secondLatitude);
-  const x =
-    Math.cos(firstLatitude) * Math.sin(secondLatitude) -
-    Math.sin(firstLatitude) * Math.cos(secondLatitude) * Math.cos(longitudeDifference);
-
-  return (Math.atan2(y, x) * 180) / Math.PI;
-}
-
-function normalizeDegrees(degrees) {
-  return ((degrees % 360) + 360) % 360;
-}
-
-function shortestAngleDelta(from, to) {
-  return ((to - from + 540) % 360) - 180;
-}
-
-function formatRotation(degrees) {
-  const rounded = Math.round(degrees * 10) / 10;
-  return `rotate(${rounded === 0 ? 0 : rounded}deg)`;
-}
-
-const HEADING_SMOOTHING = 0.25;
-
-function formatDistance(metres) {
-  if (metres < 1_000) return `${Math.round(metres)} m`;
-  return `${(metres / 1_000).toFixed(1)} km`;
-}
-
-function makeOverpassQuery(location, radiusMetres) {
-  const latitude = location.latitude.toFixed(6);
-  const longitude = location.longitude.toFixed(6);
-
-  return `[out:json][timeout:25];
-(
-  nwr["shop"~"^(alcohol|wine|beer)$"](around:${radiusMetres},${latitude},${longitude});
-  nwr["shop"="beverages"]["drink:alcohol"="yes"](around:${radiusMetres},${latitude},${longitude});
-);
-out center;`;
-}
-
-function elementCoordinates(element) {
-  if (Number.isFinite(element.lat) && Number.isFinite(element.lon)) {
-    return { latitude: element.lat, longitude: element.lon };
-  }
-  if (Number.isFinite(element.center?.lat) && Number.isFinite(element.center?.lon)) {
-    return { latitude: element.center.lat, longitude: element.center.lon };
-  }
-  return null;
-}
-
-async function requestShopElementsFrom(url, query, fetcher) {
-  const controller = new AbortController();
-  const timeout = globalThis.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-  let response;
-  try {
-    response = await fetcher(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-      body: `data=${encodeURIComponent(query)}`,
-      signal: controller.signal,
-    });
-  } finally {
-    globalThis.clearTimeout(timeout);
-  }
-
-  if (!response.ok) throw new Error("shop-data");
-  const payload = await response.json();
-  if (!Array.isArray(payload.elements)) throw new Error("shop-data");
-
-  return payload.elements
-    .map((element) => {
-      const coordinates = elementCoordinates(element);
-      if (!coordinates) return null;
-      return { location: coordinates };
-    })
-    .filter(Boolean);
-}
-
-async function requestShopElements(location, radiusMetres, fetcher) {
-  const query = makeOverpassQuery(location, radiusMetres);
-  let lastError = null;
-
-  for (const url of OVERPASS_URLS) {
-    try {
-      return await requestShopElementsFrom(url, query, fetcher);
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  throw lastError ?? new Error("shop-data");
-}
-
-function selectNearestShop(location, elements) {
-  if (elements.length === 0) return null;
-
-  const withDistance = elements.map((element) => ({
-    location: element.location,
-    distance: distanceBetween(location, element.location),
-  }));
-  withDistance.sort((first, second) => first.distance - second.distance);
-  const nearest = withDistance[0];
-
-  return {
-    location: nearest.location,
-    distance: nearest.distance,
-    bearing: normalizeDegrees(bearingBetween(location, nearest.location)),
-  };
-}
-
-function locationFromPosition(position) {
-  return {
-    latitude: position.coords.latitude,
-    longitude: position.coords.longitude,
-  };
-}
-
-function compassHeading(event) {
-  if (Number.isFinite(event.webkitCompassHeading)) return event.webkitCompassHeading;
-  if (event.absolute === true && Number.isFinite(event.alpha)) return normalizeDegrees(360 - event.alpha);
-  return null;
-}
 
 export function mountCompassApp({
   document = globalThis.document,
