@@ -104,42 +104,6 @@ body {
   height: 100%;
 }
 
-.cardinal {
-  position: absolute;
-  z-index: 2;
-  color: var(--gold-soft);
-  font-family: var(--font-serif);
-  font-size: 0.95rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  user-select: none;
-}
-
-.cardinal-north {
-  top: 9%;
-  left: 50%;
-  color: var(--gold-bright);
-  transform: translateX(-50%);
-}
-
-.cardinal-east {
-  top: 50%;
-  right: 9%;
-  transform: translateY(-50%);
-}
-
-.cardinal-south {
-  bottom: 9%;
-  left: 50%;
-  transform: translateX(-50%);
-}
-
-.cardinal-west {
-  top: 50%;
-  left: 9%;
-  transform: translateY(-50%);
-}
-
 .needle {
   position: absolute;
   z-index: 3;
