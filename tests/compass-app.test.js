@@ -570,3 +570,179 @@ test("starting while offline automatically starts once the connection returns", 
   assert.equal(harness.elements.distance.textContent, "445 m");
   assert.equal(harness.requests.length, 1);
 });
+
+test("when a remembered radius returns empty on refresh, the next refresh resets to 1 km", async () => {
+  const allEmptyFrom2Km = Array.from({ length: 13 }, () => ({ elements: [] }));
+  const harness = createHarness({
+    responses: [
+      { elements: [] }, // initial 1 km empty
+      shopAt({ latitude: 0.014, longitude: 0 }), // initial 2 km finds shop -> remembers 2 km
+      ...allEmptyFrom2Km, // refresh starts at 2 km, all empty up to 20,000 km -> resets to 1 km
+      shopAt({ latitude: 0.004, longitude: 0 }), // next refresh starts back at 1 km
+    ],
+  });
+  await settle();
+  harness.orient();
+  await harness.locate();
+
+  assert.equal(harness.requests.length, 2);
+  assert.equal(requestRadiusMetres(harness.requests[1]), 2_000);
+  assert.equal(harness.elements.distance.textContent, "1.6 km");
+
+  await harness.fireTimer(60_000);
+  assert.equal(requestRadiusMetres(harness.requests[2]), 2_000);
+  assert.equal(requestRadiusMetres(harness.requests[14]), 20_000_000);
+  assert.equal(harness.elements.status.textContent, "No shop within 20000 km. Retrying in 1 minute.");
+
+  await harness.fireTimer(60_000);
+  assert.equal(requestRadiusMetres(harness.requests[15]), 1_000);
+  assert.equal(harness.elements.status.hidden, true);
+  assert.equal(harness.elements.distance.textContent, "445 m");
+});
+
+test("background 1-minute refresh keeps showing the last distance while expanding", async () => {
+  let resolveRefreshFetch;
+  const elements = Object.fromEntries(
+    ["status", "distance", "compass", "needle"].map((id) => [id, new ElementStub()]),
+  );
+  const browserListeners = new Map();
+  const scheduled = new Map();
+  let nextTimerId = 0;
+  let positionSuccess;
+  let fetchCount = 0;
+
+  mountCompassApp({
+    document: {
+      visibilityState: "visible",
+      getElementById: (id) => elements[id] ?? null,
+    },
+    browser: {
+      isSecureContext: true,
+      DeviceOrientationEvent: class DeviceOrientationEvent {},
+      addEventListener: (type, listener) => {
+        const set = browserListeners.get(type) ?? new Set();
+        set.add(listener);
+        browserListeners.set(type, set);
+      },
+      removeEventListener: (type, listener) => browserListeners.get(type)?.delete(listener),
+    },
+    device: {
+      onLine: true,
+      geolocation: {
+        watchPosition(success) {
+          positionSuccess = success;
+          return 1;
+        },
+        clearWatch() {},
+      },
+    },
+    fetcher: () => {
+      fetchCount += 1;
+      if (fetchCount === 1) {
+        return Promise.resolve({ ok: true, json: async () => shopAt({ latitude: 0.004, longitude: 0 }) });
+      }
+      if (fetchCount === 2) {
+        // Refresh 1 km comes back empty -> expands to 2 km
+        return Promise.resolve({ ok: true, json: async () => ({ elements: [] }) });
+      }
+      return new Promise((resolve) => {
+        resolveRefreshFetch = resolve;
+      });
+    },
+    setTimeoutFn(callback, delay) {
+      const id = ++nextTimerId;
+      scheduled.set(id, { callback, delay });
+      return id;
+    },
+    clearTimeoutFn(id) {
+      scheduled.delete(id);
+    },
+  });
+
+  await settle();
+  for (const listener of browserListeners.get("deviceorientation") ?? []) {
+    listener({ webkitCompassHeading: 0 });
+  }
+  positionSuccess({ coords: { latitude: 0, longitude: 0 } });
+  await settle();
+  assert.equal(elements.distance.hidden, false);
+  assert.equal(elements.distance.textContent, "445 m");
+  assert.equal(elements.status.hidden, true);
+
+  const refreshEntry = [...scheduled.entries()].find(([, timer]) => timer.delay === 60_000);
+  assert.ok(refreshEntry);
+  scheduled.delete(refreshEntry[0]);
+  refreshEntry[1].callback();
+  await settle();
+
+  // While 2 km refresh is in-flight, previous distance stays visible without flickering to status
+  assert.equal(fetchCount, 3);
+  assert.equal(elements.distance.hidden, false);
+  assert.equal(elements.distance.textContent, "445 m");
+  assert.equal(elements.status.hidden, true);
+
+  resolveRefreshFetch({ ok: true, json: async () => shopAt({ latitude: 0.014, longitude: 0 }) });
+  await settle();
+  assert.equal(elements.distance.textContent, "1.6 km");
+});
+
+test("going offline mid-expansion stops querying larger radii", async () => {
+  const radiiSeen = [];
+  const elements = Object.fromEntries(
+    ["status", "distance", "compass", "needle"].map((id) => [id, new ElementStub()]),
+  );
+  const browserListeners = new Map();
+  let positionSuccess;
+  const device = {
+    onLine: true,
+    geolocation: {
+      watchPosition(success) {
+        positionSuccess = success;
+        return 1;
+      },
+      clearWatch() {},
+    },
+  };
+
+  mountCompassApp({
+    document: {
+      visibilityState: "visible",
+      getElementById: (id) => elements[id] ?? null,
+    },
+    browser: {
+      isSecureContext: true,
+      DeviceOrientationEvent: class DeviceOrientationEvent {},
+      addEventListener: (type, listener) => {
+        const set = browserListeners.get(type) ?? new Set();
+        set.add(listener);
+        browserListeners.set(type, set);
+      },
+      removeEventListener: (type, listener) => browserListeners.get(type)?.delete(listener),
+    },
+    device,
+    fetcher: async (_url, options) => {
+      const radius = requestRadiusMetres({ options });
+      radiiSeen.push(radius);
+      if (radius === 2_000) {
+        device.onLine = false;
+        for (const listener of browserListeners.get("offline") ?? []) listener();
+        throw new Error("offline");
+      }
+      return { ok: true, json: async () => ({ elements: [] }) };
+    },
+    setTimeoutFn() { return 1; },
+    clearTimeoutFn() {},
+  });
+
+  await settle();
+  for (const listener of browserListeners.get("deviceorientation") ?? []) {
+    listener({ webkitCompassHeading: 0 });
+  }
+  positionSuccess({ coords: { latitude: 0, longitude: 0 } });
+  await settle();
+
+  // Primary and secondary Overpass URLs are attempted for 2 km, and expansion stops before 5 km.
+  assert.deepEqual(radiiSeen, [1_000, 2_000, 2_000]);
+  assert.equal(elements.status.hidden, false);
+  assert.match(elements.status.textContent, /No internet connection/);
+});
